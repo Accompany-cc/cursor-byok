@@ -201,6 +201,14 @@ req.on('error', () => { process.exitCode = 1; });
             await probe.wait()
 
 
+async def wait_for_slot(root, bridge):
+    if daemon_running(root):
+        print("BYOK_WAITING")
+        while daemon_running(root):
+            await asyncio.sleep(2)
+            bridge.check_listener()
+
+
 async def run_agent(root, args, env, bridge):
     with (root / "byok.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -257,6 +265,13 @@ async def main(mode, path, ca):
     task = asyncio.current_task()
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, task.cancel)
+    if mode == "managed":
+        # The parent keeps stdin open for exactly the lifetime of the local proxy.
+        loop = asyncio.get_running_loop()
+        def disconnected():
+            loop.remove_reader(0)
+            task.cancel()
+        loop.add_reader(0, disconnected)
     bridge = Bridge(path)
     try:
         async with await asyncio.start_server(bridge.handle, LOOPBACK, 0, limit=8192) as server:
@@ -265,7 +280,7 @@ async def main(mode, path, ca):
             await bridge.verify(port, ca)
             print("OK: SSH forward, BYOK TLS certificate and backend verified (HTTP 204).")
             args, settings = launch_plan(ROOT)
-            if mode not in ("start", "check"):
+            if mode not in ("start", "check", "managed"):
                 raise ValueError("unknown mode")
             with tempfile.TemporaryDirectory(prefix="byok-") as temp:
                 cert = Path(temp) / "ca.crt"
@@ -280,6 +295,8 @@ async def main(mode, path, ca):
                 if mode == "check":
                     print("OK: deployment supported. Existing Agent Host:", daemon_running(ROOT))
                     return
+                if mode == "managed":
+                    await wait_for_slot(ROOT, bridge)
                 await run_agent(ROOT, args, env, bridge)
     finally:
         if path.exists() and private_socket(path) == bridge.inode:

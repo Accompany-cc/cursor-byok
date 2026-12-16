@@ -289,6 +289,8 @@ pub fn run() -> ExitCode {
             if !desktop_settings.show_dock_icon {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
+            #[cfg(windows)]
+            let harness = server.harness();
             let shutdown = CancellationToken::new();
             let server_shutdown = shutdown.clone();
             let app_handle = app.handle().clone();
@@ -313,6 +315,18 @@ pub fn run() -> ExitCode {
             } else {
                 open_main_window(app.handle())?;
             }
+            #[cfg(windows)]
+            {
+                tray::create(app, harness.clone())?;
+                // Restore even on silent autostart when the webview never requests status.
+                harness.set_backend_addr(address);
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = harness.status().await {
+                        tracing::warn!(%error, "could not restore Cursor proxy on desktop startup");
+                    }
+                });
+            }
+            #[cfg(not(windows))]
             tray::create(app)?;
             crate::update::signal_ready_if_requested()?;
             Ok(())

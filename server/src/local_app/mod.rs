@@ -1,5 +1,7 @@
 //! Exposes the local desktop application integration.
 mod account;
+#[cfg(any(windows, test))]
+pub mod agent_ssh;
 mod ca;
 mod process;
 mod proxy;
@@ -80,6 +82,8 @@ struct Inner {
     backend_addr: RwLock<Option<SocketAddr>>,
     tab_mode: Arc<RwLock<TabMode>>,
     proxy: Mutex<ProxyRuntime>,
+    #[cfg(windows)]
+    proxy_events: tokio::sync::watch::Sender<Option<u16>>,
 }
 
 impl CursorHarness {
@@ -92,12 +96,19 @@ impl CursorHarness {
                 backend_addr: RwLock::new(None),
                 tab_mode: Arc::new(RwLock::new(TabMode::default())),
                 proxy: Mutex::new(ProxyRuntime::default()),
+                #[cfg(windows)]
+                proxy_events: tokio::sync::watch::channel(None).0,
             }),
         })
     }
 
     pub fn set_backend_addr(&self, addr: SocketAddr) {
         *self.inner.backend_addr.write() = Some(addr);
+    }
+
+    #[cfg(windows)]
+    pub fn proxy_events(&self) -> tokio::sync::watch::Receiver<Option<u16>> {
+        self.inner.proxy_events.subscribe()
     }
 
     pub async fn proxy_port(&self) -> Option<u16> {
@@ -117,7 +128,7 @@ impl CursorHarness {
             && matches!(ca, CaState::Ready)
             && self.inner.backend_addr.read().is_some()
         {
-            self.enable().await?;
+            self.enable(false).await?;
         }
         let proxy = self.inner.proxy.lock().await;
         let proxy_url = proxy.url();
@@ -155,7 +166,7 @@ impl CursorHarness {
     pub async fn set_enabled(&self, enabled: bool) -> Result<CursorHarnessStatus> {
         if enabled {
             self.inner.store.set_cursor_takeover_enabled(true).await?;
-            self.enable().await?;
+            self.enable(true).await?;
         } else {
             self.inner.store.set_cursor_takeover_enabled(false).await?;
             self.disable().await?;
@@ -169,7 +180,7 @@ impl CursorHarness {
         Ok(saved)
     }
 
-    async fn enable(&self) -> Result<()> {
+    async fn enable(&self, explicit: bool) -> Result<()> {
         if !matches!(self.inner.ca.state()?, CaState::Ready) {
             return Err(Error::Config(
                 "initialize and trust the CA before enabling Cursor".into(),
@@ -187,7 +198,7 @@ impl CursorHarness {
             .map(settings::settings_match)
             .transpose()?
             .unwrap_or(false);
-        if !settings_applied {
+        if explicit && !settings_applied {
             // Terminating Cursor only makes the freshly written http.proxy take effect
             // sooner; it is optional, so a failed probe or kill must not block takeover.
             if let Err(error) = process::terminate_cursor().await {
@@ -219,13 +230,18 @@ impl CursorHarness {
             proxy.stop().await;
             return Err(error);
         }
+        #[cfg(windows)]
+        self.inner.proxy_events.send_replace(Some(actual_port));
         Ok(())
     }
 
     pub async fn disable(&self) -> Result<()> {
-        settings::clear_proxy_settings()?;
-        self.inner.proxy.lock().await.stop().await;
-        Ok(())
+        let mut proxy = self.inner.proxy.lock().await;
+        #[cfg(windows)]
+        self.inner.proxy_events.send_replace(None);
+        let result = settings::clear_proxy_settings();
+        proxy.stop().await;
+        result
     }
 }
 

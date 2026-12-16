@@ -52,6 +52,20 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 agent.install_id(name)
 
+    async def test_wait_for_previous_session(self):
+        pid = self.root / "daemon.pid"
+        pid.write_text(str(os.getpid()))
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(self.path))
+            sock.listen()
+            self.path.chmod(0o600)
+            task = asyncio.create_task(agent.wait_for_slot(self.root, agent.Bridge(self.path)))
+            await asyncio.sleep(0.1)
+            self.assertFalse(task.done())
+            self.assertEqual(pid.read_text(), str(os.getpid()))
+            pid.unlink()
+            await asyncio.wait_for(task, 4)
+
     async def test_connected_daemon_untouched(self):
         pid_file = self.root / "daemon.pid"
         pid_file.write_text(str(os.getpid()))
