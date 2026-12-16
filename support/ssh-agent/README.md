@@ -1,28 +1,22 @@
-# Cursor BYOK 1.0.5 · Windows 自动 SSH 代理
+# Cursor BYOK 1.0.4 · Windows 多主机自动 SSH 代理
 
-已配置的电脑只需打开 Cursor BYOK。右键托盘图标可查看状态，无需点击启动、输入地址或保留终端窗口。待 **Agents SSH · 已就绪** 后，在 Cursor 的 Agents 窗口连接同一个 Ubuntu 用户。IDE 和本地项目仍使用原来的本地代理。
+打开 Cursor BYOK 并保持 Cursor 接管开启，然后像平时一样在 Cursor 中打开项目。无需运行 PowerShell 脚本、填写主机列表或逐台启动代理。IDE 和本地项目沿用原有的本地代理。右键托盘图标可看 Agents SSH 的就绪数量，例如 **已就绪 2/2**。
 
-## 工作方式
+## 升级和第一次连接
 
-- 前提是 BYOK 已启用 Cursor 接管，Windows OpenSSH 能在不输入密码的情况下登录已验证的目标，Ubuntu 有 Python 3.11+ 并允许反向 Unix 套接字转发。按 Cursor 3.34.23 的 Molten 部署清单适配。首次需要 Cursor 已在远端部署过对应的 Agent Host，HTTP 兼容模式为 HTTP/1.1。
-- 启动时读取当前 Windows 用户的 `%USERPROFILE%\.cursor-byok-v3\agents-ssh.json`，只连接明确配置的一台受信任主机。未配置时不主动连接任何历史主机。迁移电脑或变更主机时才需要编辑此文件并重新打开 BYOK。示例为 `{"destination":"user@my-host"}`，也可用 SSH 别名，非默认端口可加 `"port":2222`。
-- BYOK 接管就绪后，桌面端通过系统 OpenSSH 建立反向隧道。远端只在回环地址开启临时认证代理，通过私有 Unix 套接字连接到实际的 Windows BYOK 端口。仅远端 Agent Host 及继承其环境的进程使用代理和公开 CA。不会复制 CA 私钥或修改系统代理。
-- 隧道只允许 Cursor 域名的 HTTPS CONNECT。继承此代理的工具访问其他网站可能收到 403。请只为可信主机配置自动连接。
-- 关闭主窗口仍会留在托盘运行。关闭接管或退出 BYOK 会结束其管理的 SSH 会话，请先完成远程任务。SSH 断线后自动重试，最长间隔 60 秒，正在运行的任务可能中断。
+1. 等远程任务完成，退出旧版 Cursor 和 BYOK，关闭之前手动运行的代理。安装新版后先打开 Cursor BYOK，再打开 Cursor。旧的 agents-ssh.json 不再使用。
+2. 对于首次使用的主机，先让 Cursor 在 Agents 窗口完成 SSH 登录和 Agent Host 部署。如果托盘显示“等待旧会话退出”，保存工作，断开该主机的所有旧 Agents 连接，等托盘显示已就绪后再连一次。BYOK 不会强制结束其他进程。
+3. 选择外部模型，先测试回复，再请 Agent 只读列出当前目录，确认工具可用。可用 Cursor 请求 ID 对照 BYOK 的 llm_calls.run_id 或 runs.cursor_request_id 核实模型。
 
-## 托盘状态
+## 支持条件
 
-| 状态 | 说明 |
-|---|---|
-| 未配置 / 配置无效 | 未设置自动连接目标或配置不符合格式。本地和 IDE 仍可使用。 |
-| 等待本地代理 | 等待 BYOK 接管开启且 CA 就绪。 |
-| 正在连接 | 正在建立隧道，检查 TLS、BYOK 后端及远程 Node 运行时。 |
-| 等待原有远程会话退出 | 已有守护进程占用。先保存任务、关闭连接该主机的旧 Cursor 窗口或旧版代理，BYOK 将在它退出后自动继续。不会强杀非本应用启动的进程。 |
-| 已就绪 | 已启动带代理的远程 Agent Host，可以连接 Cursor。 |
-| 断开，自动重试中 | 检查 SSH 连接、BYOK 接管和远端部署版本。 |
+- 适配 Cursor 3.34.23 的 Windows Agents 窗口、默认用户数据目录和 Linux 远端 Molten 3.34.x 部署格式。远端需要 Python 3.11+，HTTP 兼容模式为 HTTP/1.1。
+- Windows 自带 OpenSSH 须能使用已验证主机密钥免交互登录，服务端须允许反向 Unix 套接字转发。支持普通主机名、IPv4、user@host 和 SSH 别名，端口沿用 Cursor 的解析结果。特殊地址请使用简单的 SSH 别名。
+- 自动连接会在远端以登录用户身份启动 Agent Host。请只在可信的远程工作区启用接管。不会复制 CA 私钥或修改远端全局代理。远端临时代理只允许 Cursor 域名的 HTTPS CONNECT，继承代理环境的其他工具访问外部网站时可能收到 403。
 
-## 升级和验收
+## 连接与退出
 
-从 1.0.4 升级时，保存工作并退出 Cursor，停止以前单独打开的代理窗口，退出旧 BYOK 后安装。安装程序不会主动接管其他 SSH 目标。Windows 安装包内已嵌入远程助手，无需下载脚本。
-
-在 Ubuntu 仓库中可执行 `cd support/ssh-agent && python3 -B -m unittest -v`。Windows 上分别验证 IDE/Agents 的本地和 SSH 会话，包括流式回复、工具调用、多轮对话和取消。用 Cursor 日志中的请求标识与 BYOK 的 `llm_calls.run_id` 或 `runs.cursor_request_id` 对照确认实际模型调用。
+- 接管启动时会尝试预连接最近 24 小时成功登录且已部署、仍有工作区和有效连接记录的主机。仅导入的地址不会触发连接。运行中会根据 Cursor 的 SSH 登录日志和当前 SSH 子进程发现新会话。
+- 相同用户、主机和端口共用隧道。每个目标独立连接和重试，重试间隔最多 60 秒。断开工作区后保留约 2 分钟供重连，期间托盘数量可能仍含刚断开的设备。
+- “等待本地代理”表示接管尚未就绪。“等待 Cursor SSH 连接”表示尚未发现可管理的目标。“自动重试”时检查免交互登录、转发权限、运行时版本和接管状态。
+- 关闭主窗口仍会驻留托盘。关闭接管或退出 BYOK 会结束它管理的隧道和远程 Agent Host，可能中断任务。请先保存工作。

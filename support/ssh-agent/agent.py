@@ -205,7 +205,7 @@ async def wait_for_slot(root, bridge):
     if daemon_running(root):
         print("BYOK_WAITING")
         while daemon_running(root):
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5)
             bridge.check_listener()
 
 

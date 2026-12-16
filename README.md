@@ -26,7 +26,7 @@ cursor-byok is an open-source local model gateway for Cursor. Connect your own O
 
 Based on [leookun/cursor-byok](https://github.com/leookun/cursor-byok), using the [leehainuo community baseline](https://github.com/leehainuo/cursor-byok/commit/e69bda0f6a8da4f002b934bc86c572d32d824800), with [PR 56](https://github.com/leehainuo/cursor-byok/pull/56), [PR 57](https://github.com/leehainuo/cursor-byok/pull/57), [PR 58](https://github.com/leehainuo/cursor-byok/pull/58), and local BidiAppend binary compatibility fixes. Original copyrights and MIT notices are retained; attribution does not imply endorsement.
 
-**Version 1.0.5** automatically starts and stops the [Agents SSH bridge](support/ssh-agent/README.md) for the configured Windows user and shows its status in the tray. See [Windows build instructions](docs/windows-test-build.md).
+**Version 1.0.4** automatically starts and stops the [Agents SSH bridge](support/ssh-agent/README.md) for multiple Cursor workspaces on Windows and shows its status in the tray. See [Windows build instructions](docs/windows-test-build.md).
 
 Automatic update checks, downloads and installation are disabled until independent signing is configured and reviewed. Download future packages manually from this fork's Releases. Product name, application identifier (`dev.cursorbyok.desktop`) and configuration paths remain unchanged for migration: installing may overwrite an existing Cursor BYOK installation and reuse its settings. Quit the app and back up configuration (including API keys) first.
 

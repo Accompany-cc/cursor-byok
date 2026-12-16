@@ -1,6 +1,6 @@
 # Windows x64 自主测试安装包
 
-当前桌面版本为 `1.0.5`。Windows 端内置 Agents SSH 助手，接管启用时自动连接已配置的目标。
+当前桌面版本为 `1.0.4`。Windows 端内置 Agents SSH 助手，接管启用时按 Cursor 工作区自动管理多个目标。
 
 ## GitHub Actions 手动构建与下载
 
@@ -22,7 +22,7 @@ Tauri 支持用 Linux 构建 Windows MSVC 程序和 NSIS 安装包，但不等�
 `bundle.targets` 已在测试配置中设为 `nsis`。Linux 版 CLI 的 `--bundles` 参数可能只列出 Linux 格式，因此交叉构建时通过配置选择 NSIS，不传 `--bundles nsis`。以下路径均相对于仓库根目录：
 
 - Windows x64 主程序：`target/x86_64-pc-windows-msvc/release/cursor-byok-desktop.exe`。
-- 安装包：`target/x86_64-pc-windows-msvc/release/bundle/nsis/Cursor BYOK_1.0.5_x64-setup.exe`。
+- 安装包：`target/x86_64-pc-windows-msvc/release/bundle/nsis/Cursor BYOK_1.0.4_x64-setup.exe`。
 
 `windows-test.config.json` 随源码提供，Windows workflow 与本地交叉构建共用；主配置与测试配置均不生成 updater 产物，均无更新地址或签名公钥。
 
