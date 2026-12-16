@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "../../../support/ssh-agent/Start-ByokSsh.ps1": "ssh-agent/Start-ByokSsh.ps1",
+      "../../../support/ssh-agent/agent.py": "ssh-agent/agent.py",
+      "../../../support/ssh-agent/README.md": "ssh-agent/README.md"
+    }
+  }
+}

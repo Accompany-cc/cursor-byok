@@ -26,7 +26,7 @@ cursor-byok 是一个开源的本地 Cursor 模型网关。连接你自己的 Op
 
 代码源自 [leookun/cursor-byok](https://github.com/leookun/cursor-byok)，集成基线来自 [leehainuo/cursor-byok](https://github.com/leehainuo/cursor-byok) 的 `e69bda0f6a8da4f002b934bc86c572d32d824800`，并整合其 [PR 56](https://github.com/leehainuo/cursor-byok/pull/56)、[PR 57](https://github.com/leehainuo/cursor-byok/pull/57)、[PR 58](https://github.com/leehainuo/cursor-byok/pull/58) 及本地 BidiAppend 二进制兼容修复。感谢原作者、社区维护者和 PR 贡献者；这些来源不表示其对本分支的背书。
 
-当前源码版本为 **1.0.3 候选代码**，尚未经过真实 Windows / Cursor 端到端验证，不代表已发布或已验证的安装包。原 `1.0.2` 测试 exe 保留不变，不由本次源码升级覆盖或重打包。验证边界见 [兼容修复说明](./docs/bidi-binary-compat.md) 和 [Windows 测试说明](./docs/windows-test-build.md)。
+当前桌面版本为 **1.0.4**。Windows 托盘菜单新增“启动 Agents SSH 代理…”，详见 [SSH 代理说明](support/ssh-agent/README.md) 和 [Windows 构建说明](docs/windows-test-build.md)。
 
 此分支没有配置独立 updater 签名：**自动更新检查、下载和安装均禁用**，请仅从本仓库 Releases 手动下载，不会自动回退到上游。仍沿用 `Cursor BYOK` 产品名、`dev.cursorbyok.desktop` 应用标识及原配置目录，以便迁移；安装可能覆盖旧版并复用原配置，升级前请退出应用并备份配置（包含 API Key）。
 
