@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from pathlib import Path
 import socket
@@ -51,6 +52,48 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         for name in ("../node", "abc/def", "--require", "foo;touch"):
             with self.assertRaises(ValueError):
                 agent.install_id(name)
+
+    def test_cursor_3_35_4_launch_plan(self):
+        root = self.root / "install"
+        bin_dir = root / "daemon/build/bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "daemon.cjs").touch()
+        (root / "daemon.runtime").write_text("runtime-id")
+        runtime = root / "runtime/runtime-id"
+        addon = runtime / "modules/node_modules/@anysphere/file-service"
+        addon.mkdir(parents=True)
+        (runtime / "node").touch()
+        helper = self.root / ".cursor/agent-host-sandbox/helpers/build/cursorsandbox"
+        helper.parent.mkdir(parents=True)
+        helper.touch()
+        base = ("build https://api2.cursor.sh --turn-mode-read-only on --trusted-workspaces on "
+                "--link-shared-payment-token-log-redaction --local-loop --updater --metrics "
+                "--mcp-admin-allowlist on --mcp-admin-tool-limits on "
+                "AGENT_HOST_DAEMON_HARNESS_CHANNEL=stable --remote --canvas-kit cursor-pages "
+                "--http-compatibility http1.1")
+        new = base.replace("--updater", "--updater --harness-signatures accept")
+        manifest = root / "daemon.version"
+
+        with patch.object(agent.Path, "home", return_value=self.root):
+            for version, line in (("3.34.23", base), ("3.35.4", new)):
+                with self.subTest(version=version):
+                    (bin_dir / "build-info.json").write_text(json.dumps({"cursorVersion": version}))
+                    manifest.write_text(line)
+                    args, env = agent.launch_plan(root)
+                    self.assertEqual(env["AGENT_HOST_DAEMON_HOST_APP_VERSION"], version)
+                    self.assertEqual(Path(args[0]), runtime / "node")
+                    self.assertEqual(args[-1], helper)
+                    self.assertIn("--continue-restarted-task-children", args)
+                    if version == "3.35.4":
+                        self.assertEqual(args[args.index("--harness-signatures") + 1], "accept")
+                    else:
+                        self.assertNotIn("--harness-signatures", args)
+
+            for bad in (base, new.replace("accept", "unknown"), new.replace("http1.1", "http2"),
+                        new + " --unexpected"):
+                manifest.write_text(bad)
+                with self.assertRaisesRegex(ValueError, "unsupported Agent Host flags"):
+                    agent.launch_plan(root)
 
     async def test_wait_for_previous_session(self):
         pid = self.root / "daemon.pid"

@@ -10,7 +10,7 @@
 
 ## 支持条件
 
-- 适配 Cursor 3.34.23 的 Windows Agents 窗口、默认用户数据目录和 Linux 远端 Molten 3.34.x 部署格式。远端需要 Python 3.11+，HTTP 兼容模式为 HTTP/1.1。
+- 适配 Cursor 3.34.23 和 3.35.4 的 Windows Agents 窗口、默认用户数据目录和 Linux 远端 Molten 部署格式。远端需要 Python 3.11+，HTTP 兼容模式为 HTTP/1.1。
 - Windows 自带 OpenSSH 须能使用已验证主机密钥免交互登录，服务端须允许反向 Unix 套接字转发。支持普通主机名、IPv4、user@host 和 SSH 别名，端口沿用 Cursor 的解析结果。特殊地址请使用简单的 SSH 别名。
 - 自动连接会在远端以登录用户身份启动 Agent Host。请只在可信的远程工作区启用接管。不会复制 CA 私钥或修改远端全局代理。远端临时代理只允许 Cursor 域名的 HTTPS CONNECT，继承代理环境的其他工具访问外部网站时可能收到 403。
 

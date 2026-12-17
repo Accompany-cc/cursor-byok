@@ -130,13 +130,18 @@ def launch_plan(root):
     runtime = install_id((root / "daemon.runtime").read_text().strip())
     binary = root / "daemon" / install_id(build) / "bin"
     version = json.loads((binary / "build-info.json").read_text())["cursorVersion"]
-    if endpoint != "https://api2.cursor.sh" or not re.fullmatch(r"3\.34\.\d+", version):
-        raise ValueError("unsupported Agent Host deployment, expected Cursor 3.34.x")
+    if endpoint != "https://api2.cursor.sh" or not (re.fullmatch(r"3\.34\.\d+", version)
+                                                   or version == "3.35.4"):
+        raise ValueError("unsupported Agent Host deployment, expected Cursor 3.34.x or 3.35.4")
     expected = ("--turn-mode-read-only on --trusted-workspaces on "
                 "--link-shared-payment-token-log-redaction --local-loop --updater --metrics "
                 "--mcp-admin-allowlist on --mcp-admin-tool-limits on "
                 "AGENT_HOST_DAEMON_HARNESS_CHANNEL=stable --remote --canvas-kit cursor-pages "
                 "--http-compatibility http1.1").split()
+    if version == "3.35.4":
+        # This version records the signature policy alongside the updater flag.
+        after_updater = expected.index("--updater") + 1
+        expected[after_updater:after_updater] = ["--harness-signatures", "accept"]
     if flags != expected:
         raise ValueError("unsupported Agent Host flags, check HTTP/1.1 and workspace trust in Cursor")
     runtime_dir = root / "runtime" / runtime

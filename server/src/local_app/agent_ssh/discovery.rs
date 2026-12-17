@@ -63,7 +63,7 @@ fn login(stem: &str, log: &str) -> Option<Login> {
         } else if let Some(rest) = line.strip_prefix("[info] Signed in to ") {
             let (dest, pid) = rest.rsplit_once(", SSH connection pid ")?;
             let (host, endpoint) = resolved?;
-            if dest != endpoint {
+            if !matches_signed_in_endpoint(dest, endpoint) {
                 return None;
             }
             let (addr, port) = endpoint.rsplit_once(':')?;
@@ -88,6 +88,27 @@ fn login(stem: &str, log: &str) -> Option<Login> {
         }
     }
     active
+}
+
+fn matches_signed_in_endpoint(dest: &str, endpoint: &str) -> bool {
+    if dest == endpoint {
+        return true;
+    }
+    // Cursor 3.35.4 prints the time to sign in as a suffix, for example " in 0.3s".
+    let Some((actual, elapsed)) = dest.rsplit_once(" in ") else {
+        return false;
+    };
+    let Some((seconds, tenths)) = elapsed
+        .strip_suffix('s')
+        .and_then(|time| time.split_once('.'))
+    else {
+        return false;
+    };
+    actual == endpoint
+        && !seconds.is_empty()
+        && seconds.bytes().all(|b| b.is_ascii_digit())
+        && tenths.len() == 1
+        && tenths.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[cfg(windows)]
@@ -261,6 +282,25 @@ mod tests {
             &BTreeSet::new()
         ));
     }
+    #[test]
+    fn cursor_3_35_login_matches_exact_endpoint() {
+        let timed = LOG.replace(
+            "Signed in to me@box:2222,",
+            "Signed in to me@box:2222 in 0.3s,",
+        );
+        let entry = login("lab", &timed).unwrap();
+        assert_eq!(entry, login("lab", LOG).unwrap());
+        assert!(login("lab", &timed.replace(" in 0.3s", " in 12.9s")).is_some());
+        assert!(login(
+            "lab",
+            &timed.replace("Signed in to me@", "Signed in to root@")
+        )
+        .is_none());
+        for elapsed in ["x.3s", "0.33s", "0.3m", "0.3s extra", ".3s"] {
+            assert!(login("lab", &timed.replace("0.3s", elapsed)).is_none());
+        }
+    }
+
     #[test]
     fn history_does_not_activate_unopened_hosts() {
         let dir = tempfile::tempdir().unwrap();
