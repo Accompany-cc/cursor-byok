@@ -175,6 +175,21 @@ async fn assert_client_loop(
     let Some(pb::run_inference_server_message::Message::RunReady(ready)) = ready.message else {
         panic!("expected run_ready");
     };
+    assert!(ready.supports_self_summary);
+    let summary = ready.summarization.unwrap();
+    assert_eq!(summary.model, ready.resolved_model);
+    assert!(summary.is_fallback_to_main_model);
+    let background = summary.background.unwrap();
+    assert_eq!(
+        background.unused_percent_tokens_threshold_to_start,
+        Some(0.10)
+    );
+    assert_eq!(
+        background.unused_percent_tokens_threshold_to_persist,
+        Some(0.10)
+    );
+    assert!(background.require_trigger_threshold_for_mid_loop_persist);
+    assert!(background.discard_on_error);
     assert_eq!(ready.resolved_model.unwrap().model_id, model.model_hash);
     let metadata = ready.prompt_model_metadata.unwrap();
     assert!(!metadata.is_gpt5);
@@ -330,10 +345,78 @@ async fn assert_client_loop(
         ProjectedContent::Parts(_)
     ));
 
+    // A client-triggered summary must work on the same Bidi stream.
+    provider.push(vec![
+        ModelEvent::Start {
+            model_call_id: "summary".into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("Read a.rs next".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(FinishReason::Stop),
+    ]);
     append(
         &router,
         request_id,
         2,
+        pb::RunInferenceClientMessage {
+            message: Some(pb::run_inference_client_message::Message::InvokeModel(
+                pb::RunInferenceInvokeModel {
+                    invocation_id: "summary".into(),
+                    purpose: pb::RunInferenceInvocationPurpose::ContextSummarization as i32,
+                    request: Some(pb::InferenceStreamRequest {
+                        requested_model: summary.model,
+                        messages: vec![pb::InferenceCoreMessage {
+                            role: 1,
+                            content: Some(pb::inference_core_message::Content::Text(
+                                "Summarize this conversation".into(),
+                            )),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )),
+        },
+        binary,
+    )
+    .await;
+    let mut summary_text = String::new();
+    loop {
+        match next_message(&mut stream).await.message.unwrap() {
+            pb::run_inference_server_message::Message::InvocationResponse(response) => {
+                if let Some(pb::inference_stream_response::Response::TextPart(part)) =
+                    response.response.unwrap().response
+                {
+                    summary_text.push_str(&part.text);
+                }
+            }
+            pb::run_inference_server_message::Message::InvocationEnd(end) => {
+                assert_eq!(end.invocation_id, "summary");
+                assert!(end.error.is_none());
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(summary_text, "Read a.rs next");
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].prompt.tools.is_empty());
+    assert_eq!(
+        requests[1].model.context_window_tokens,
+        Some(if run_context.is_some() {
+            356_000
+        } else {
+            1_000_000
+        })
+    );
+
+    append(
+        &router,
+        request_id,
+        3,
         pb::RunInferenceClientMessage {
             message: Some(pb::run_inference_client_message::Message::FinishRun(
                 pb::RunInferenceFinishRun {

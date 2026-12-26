@@ -279,7 +279,26 @@ fn run_ready(
     let name = display_name.to_ascii_lowercase();
     let claude = anthropic && name.contains("claude");
     let gpt5 = !anthropic && name.starts_with("gpt-5");
+    // Cursor owns the RunInference loop. Its thresholds measure *remaining*
+    // tokens, so a 10% reserve matches the server loop's 90% context budget.
+    const SUMMARY_RESERVE: f64 = 0.10;
+    let summarization = requested_model
+        .clone()
+        .map(|model| pb::RunInferenceSummarizationConfig {
+            model: Some(model),
+            is_fallback_to_main_model: true,
+            background: Some(pb::RunInferenceBackgroundSummarizationConfig {
+                unused_percent_tokens_threshold_to_start: Some(SUMMARY_RESERVE),
+                unused_percent_tokens_threshold_to_persist: Some(SUMMARY_RESERVE),
+                require_trigger_threshold_for_mid_loop_persist: true,
+                discard_on_error: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
     pb::RunInferenceRunReady {
+        supports_self_summary: summarization.is_some(),
+        summarization,
         resolved_model: requested_model,
         routed_model_display_name: (!display_name.is_empty()).then_some(display_name),
         prompt_model_metadata: Some(pb::RunInferencePromptModelMetadata {
