@@ -178,23 +178,13 @@ pub(crate) fn project(
                 .tool_calls
                 .iter()
                 .enumerate()
-                .map(|(index, call)| {
-                    let arguments = match &call.raw_tool_call_args {
-                        Some(raw) => serde_json::from_str(raw)?,
-                        None => call
-                            .args
-                            .as_ref()
-                            .map(prost_struct)
-                            .unwrap_or_else(|| serde_json::json!({})),
-                    };
-                    Ok(ToolCallContent {
-                        index,
-                        call_id: call.tool_call_id.clone(),
-                        name: call.tool_name.clone(),
-                        arguments,
-                    })
+                .map(|(index, call)| ToolCallContent {
+                    index,
+                    call_id: call.tool_call_id.clone(),
+                    name: call.tool_name.clone(),
+                    arguments: history_arguments(call),
                 })
-                .collect::<Result<Vec<_>>>()?;
+                .collect();
             let thinking = message
                 .reasoning_parts
                 .iter()
@@ -242,6 +232,30 @@ pub(crate) fn project(
         model,
         history,
     })
+}
+
+// History is replayed to the model, never dispatched for execution here.
+// Cursor may retain the raw arguments of a failed tool call verbatim.
+fn history_arguments(call: &pb::InferenceToolCall) -> Value {
+    if let Some(raw) = &call.raw_tool_call_args {
+        let mut values = serde_json::Deserializer::from_str(raw).into_iter::<Value>();
+        if let Some(Ok(value)) = values.next() {
+            let tail = raw[values.byte_offset()..].trim_matches([' ', '\t', '\r', '\n']);
+            if tail.is_empty() || (value.is_object() && tail == "}") {
+                return value;
+            }
+        }
+        // Never splice together multiple values or guess truncated arguments.
+        tracing::warn!(
+            bytes = raw.len(),
+            structured = call.args.is_some(),
+            "ignoring malformed raw arguments in Cursor tool history"
+        );
+    }
+    call.args
+        .as_ref()
+        .map(prost_struct)
+        .unwrap_or_else(|| Value::Object(Map::new()))
 }
 
 fn parts(content: Option<&pb::inference_core_message::Content>) -> Result<Vec<ContentPart>> {
@@ -304,6 +318,95 @@ mod tests {
     use prost_types::{value::Kind, Struct, Value as ProtoValue};
 
     use super::*;
+
+    fn project_failed_write(raw: &str) -> ModelRequest {
+        let input = pb::InferenceStreamRequest {
+            messages: vec![
+                pb::InferenceCoreMessage {
+                    role: 2,
+                    tool_calls: vec![pb::InferenceToolCall {
+                        tool_call_id: "write-id".into(),
+                        tool_name: "Write".into(),
+                        raw_tool_call_args: Some(raw.into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                pb::InferenceCoreMessage {
+                    role: 3,
+                    content: Some(pb::inference_core_message::Content::ToolContent(
+                        pb::InferenceToolResultContent {
+                            parts: vec![pb::InferenceToolResultPart {
+                                tool_call_id: "write-id".into(),
+                                tool_name: "Write".into(),
+                                is_error: true,
+                                ..Default::default()
+                            }],
+                        },
+                    )),
+                    ..Default::default()
+                },
+                pb::InferenceCoreMessage {
+                    role: 1,
+                    content: Some(pb::inference_core_message::Content::Text("continue".into())),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        project(&input, &ModelSpec::new("plugin:test:model")).unwrap()
+    }
+
+    #[test]
+    fn replay_failed_write_preserves_arguments_and_error_pair() {
+        let args = serde_json::json!({"path":"test.ps1","contents":"中文 \"}\"\n{nested}"});
+        for suffix in ["", " \n", "}", " \n}\t"] {
+            let request = project_failed_write(&format!("{args}{suffix}"));
+            let ProjectedContent::Assistant { calls, .. } = &request.history[0].content else {
+                panic!("assistant call missing");
+            };
+            assert_eq!(calls[0].arguments, args);
+            assert_eq!(calls[0].call_id, "write-id");
+            let ProjectedContent::ToolResult(result) = &request.history[1].content else {
+                panic!("failed tool result missing");
+            };
+            assert_eq!(result.call_id, calls[0].call_id);
+            assert!(result.is_error);
+            assert_eq!(request.history.len(), 3);
+        }
+    }
+
+    #[test]
+    fn ambiguous_history_uses_structured_arguments_or_empty_object() {
+        let args = Struct {
+            fields: [(
+                "safe".into(),
+                ProtoValue {
+                    kind: Some(Kind::BoolValue(true)),
+                },
+            )]
+            .into(),
+        };
+        for raw in [
+            None,
+            Some(""),
+            Some("{"),
+            Some("{}{}"),
+            Some("{} tail"),
+            Some("{}]"),
+            Some("[]}"),
+        ] {
+            let mut call = pb::InferenceToolCall {
+                raw_tool_call_args: raw.map(str::to_owned),
+                ..Default::default()
+            };
+            assert_eq!(history_arguments(&call), serde_json::json!({}));
+            call.args = Some(args.clone());
+            assert_eq!(history_arguments(&call), serde_json::json!({"safe":true}));
+            call.raw_tool_call_args = Some(r#"{"original":1}"#.into());
+            assert_eq!(history_arguments(&call), serde_json::json!({"original":1}));
+        }
+    }
 
     #[test]
     fn run_selection_reaches_plugin_wire_and_invocation_can_override_it() {
