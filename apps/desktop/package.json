@@ -1,6 +1,6 @@
 {
   "name": "cursor-byok-desktop",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Cursor BYOK desktop management application",
   "type": "module",
   "scripts": {
@@ -59,7 +59,7 @@
     "wait-on": "^9.0.1"
   },
   "overrides": {
-    "dompurify": "3.4.17"
+    "dompurify": "3.5.2"
   },
   "repository": {
     "type": "git",

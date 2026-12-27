@@ -63,6 +63,7 @@ prost-build = "0.14"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 flate2 = "1"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

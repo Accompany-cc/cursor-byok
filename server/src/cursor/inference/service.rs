@@ -1,5 +1,5 @@
 //! Owns one client-loop inference stream per Cursor request ID.
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -38,8 +38,43 @@ pub(crate) enum InferenceRoute {
 
 pub(crate) struct Run {
     input: mpsc::Sender<pb::RunInferenceClientMessage>,
-    output: Arc<OutputHub>,
+    output: RunOutput,
     next_seqno: AsyncMutex<i64>,
+}
+
+const HEARTBEAT_IDLE: Duration = Duration::from_secs(25);
+type Invocations = Arc<Mutex<HashMap<String, CancellationToken>>>;
+
+#[derive(Clone, Default)]
+struct RunOutput {
+    hub: Arc<OutputHub>,
+    invocations: Invocations,
+}
+
+pub(crate) struct RunSubscription {
+    frames: mpsc::UnboundedReceiver<Bytes>,
+    invocations: Invocations,
+}
+
+impl RunSubscription {
+    // Only Cursor-bound frames reset this timer. Tool arguments may be buffered
+    // for minutes before validation. Heartbeats are transient, never replayed.
+    pub(crate) async fn recv(&mut self) -> Option<Bytes> {
+        loop {
+            match tokio::time::timeout(HEARTBEAT_IDLE, self.frames.recv()).await {
+                Ok(frame) => return frame,
+                Err(_) if self.invocations.lock().is_empty() => continue,
+                Err(_) => {
+                    return connect::encode_message(&pb::RunInferenceServerMessage {
+                        message: Some(pb::run_inference_server_message::Message::Heartbeat(
+                            pb::RunInferenceHeartbeat::default(),
+                        )),
+                    })
+                    .ok();
+                }
+            }
+        }
+    }
 }
 
 impl InferenceService {
@@ -108,7 +143,7 @@ impl InferenceService {
                 "routing Cursor RunInference to BYOK provider"
             );
             let (sender, receiver) = mpsc::channel(64);
-            let output = Arc::new(OutputHub::default());
+            let output = RunOutput::default();
             let run = Arc::new(Run {
                 input: sender,
                 output: output.clone(),
@@ -167,21 +202,27 @@ impl Run {
         Ok(())
     }
 
-    pub fn subscribe(&self) -> mpsc::UnboundedReceiver<Bytes> {
-        self.output.subscribe()
+    pub fn subscribe(&self) -> RunSubscription {
+        RunSubscription {
+            frames: self.output.hub.subscribe(),
+            invocations: self.output.invocations.clone(),
+        }
     }
 }
 
 async fn serve(
     mut input: mpsc::Receiver<pb::RunInferenceClientMessage>,
-    output: Arc<OutputHub>,
+    output: RunOutput,
     provider: Arc<dyn Provider>,
     run_id: String,
     conversation_id: String,
     model_selection: ModelSpec,
     model_info: Option<(String, ModelType)>,
 ) {
-    let invocations = Arc::new(Mutex::new(HashMap::<String, CancellationToken>::new()));
+    let RunOutput {
+        hub: output,
+        invocations,
+    } = output;
     let mut tasks = JoinSet::new();
     let mut finished = false;
     let mut provider_call_index = 0;
@@ -325,7 +366,7 @@ fn run_ready(
 async fn serve_invocation(
     provider: Arc<dyn Provider>,
     output: Arc<OutputHub>,
-    invocations: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    invocations: Invocations,
     cancellation: CancellationToken,
     invocation: ModelInvocation,
 ) {
@@ -644,6 +685,156 @@ pub(crate) fn decode_append(data: &[u8]) -> Result<pb::RunInferenceClientMessage
 mod tests {
     use super::*;
     use crate::model::Usage;
+
+    fn decode_server_frame(frame: Bytes) -> pb::run_inference_server_message::Message {
+        let (_, data) = connect::decode_frames(&frame).unwrap().pop().unwrap();
+        pb::RunInferenceServerMessage::decode(data)
+            .unwrap()
+            .message
+            .unwrap()
+    }
+
+    struct SlowWrite;
+    impl Provider for SlowWrite {
+        fn stream(
+            &self,
+            _: ModelInvocation,
+            cancel: CancellationToken,
+        ) -> crate::provider::ProviderStream {
+            Box::pin(async_stream::stream! {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                yield Ok(ModelEvent::Start { model_call_id: "write".into() });
+                yield Ok(ModelEvent::ToolCallStart {
+                    index: 0, call_id: "tool".into(), name: "Write".into()
+                });
+                for _ in 0..105 {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    }
+                    yield Ok(ModelEvent::ToolCallArgumentsDelta { index: 0, delta: " ".into() });
+                }
+                yield Ok(ModelEvent::ToolCallArgumentsDelta { index: 0, delta: "{}".into() });
+                yield Ok(ModelEvent::ToolCallEnd { index: 0 });
+                yield Ok(ModelEvent::Done(crate::provider::FinishReason::ToolUse));
+            })
+        }
+    }
+
+    async fn slow_run() -> (Run, RunSubscription) {
+        let (input, receiver) = mpsc::channel(4);
+        let run = Run {
+            input,
+            output: RunOutput::default(),
+            next_seqno: AsyncMutex::new(0),
+        };
+        let sub = run.subscribe();
+        tokio::spawn(serve(
+            receiver,
+            run.output.clone(),
+            Arc::new(SlowWrite),
+            "run".into(),
+            "chat".into(),
+            ModelSpec::new("test"),
+            None,
+        ));
+        run.append(
+            0,
+            pb::RunInferenceClientMessage {
+                message: Some(pb::run_inference_client_message::Message::InvokeModel(
+                    pb::RunInferenceInvokeModel {
+                        invocation_id: "write".into(),
+                        request: Some(pb::InferenceStreamRequest::default()),
+                        ..Default::default()
+                    },
+                )),
+            },
+        )
+        .await
+        .unwrap();
+        (run, sub)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_write_gets_only_transient_heartbeats_until_authorized() {
+        use pb::run_inference_server_message::Message as Frame;
+        let (run, mut sub) = slow_run().await;
+        let start = tokio::time::Instant::now();
+        assert!(matches!(
+            decode_server_frame(sub.recv().await.unwrap()),
+            Frame::InvocationResponse(_)
+        ));
+        assert_eq!(start.elapsed().as_secs(), 20);
+        for elapsed in [45, 70, 95, 120] {
+            assert!(matches!(
+                decode_server_frame(sub.recv().await.unwrap()),
+                Frame::Heartbeat(_)
+            ));
+            assert_eq!(start.elapsed().as_secs(), elapsed);
+        }
+        let mut complete = false;
+        loop {
+            match decode_server_frame(sub.recv().await.unwrap()) {
+                Frame::InvocationResponse(response) => {
+                    if let Some(pb::inference_stream_response::Response::ToolCallPart(part)) =
+                        response.response.unwrap().response
+                    {
+                        assert!(start.elapsed().as_secs() >= 125);
+                        complete |= part.is_complete;
+                    }
+                }
+                Frame::InvocationEnd(end) => {
+                    assert!(end.error.is_none());
+                    break;
+                }
+                _ => panic!("unexpected frame"),
+            }
+        }
+        assert!(complete);
+        let mut replay = run.subscribe();
+        while let Ok(frame) = replay.frames.try_recv() {
+            assert!(!matches!(decode_server_frame(frame), Frame::Heartbeat(_)));
+        }
+        assert!(tokio::time::timeout(Duration::from_secs(60), sub.recv())
+            .await
+            .is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_and_disconnect_stop_heartbeats_without_delivering_tools() {
+        use pb::run_inference_server_message::Message as Frame;
+        let (run, mut sub) = slow_run().await;
+        assert!(matches!(
+            decode_server_frame(sub.recv().await.unwrap()),
+            Frame::InvocationResponse(_)
+        ));
+        assert!(matches!(
+            decode_server_frame(sub.recv().await.unwrap()),
+            Frame::Heartbeat(_)
+        ));
+        run.append(
+            1,
+            pb::RunInferenceClientMessage {
+                message: Some(pb::run_inference_client_message::Message::CancelInvocation(
+                    pb::RunInferenceCancelInvocation {
+                        invocation_id: "write".into(),
+                    },
+                )),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            decode_server_frame(sub.recv().await.unwrap()),
+            Frame::InvocationEnd(_)
+        ));
+        assert!(tokio::time::timeout(Duration::from_secs(60), sub.recv())
+            .await
+            .is_err());
+        drop(run);
+        assert_eq!(sub.recv().await.unwrap(), connect::encode_end_stream());
+        assert!(sub.recv().await.is_none());
+    }
 
     #[tokio::test]
     async fn anthropic_tool_end_before_done_is_delivered_only_for_authorized_turns() {
